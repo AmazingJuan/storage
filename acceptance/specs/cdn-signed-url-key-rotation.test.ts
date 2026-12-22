@@ -243,9 +243,13 @@ describeAcceptance(
         }
 
         async function verifyOrigin(key: UrlSigningKey, carried: CarriedToken | undefined) {
-          const probeRoute = await waitForSigningKey(key)
+          await waitForSigningKey(key)
           await verifyPublishedJwks(key)
 
+          // Signed fresh here rather than reusing waitForSigningKey's route: verifyPublishedJwks
+          // can wait up to ~11.5 minutes for the edge JWKS cache to catch up, long enough to
+          // outlive a token that was signed before that wait even started.
+          const probeRoute = await signRoute(probeKey)
           const served = await client.request('GET', probeRoute, { expectedStatus: 200 })
           expect(served.body).toBe(probePayload)
 
@@ -255,10 +259,9 @@ describeAcceptance(
             const stillValid = await client.request('GET', carried.route, { expectedStatus: 200 })
             expect(stillValid.body).toBe(carried.payload)
           }
-          return probeRoute
         }
 
-        async function verifyEdge(label: string, key: UrlSigningKey, probeRoute: string) {
+        async function verifyEdge(label: string, key: UrlSigningKey) {
           const access = expectedAccess(key)
 
           // V2 edge verification of a new asymmetric key waits on the edge's JWKS cache.
@@ -270,6 +273,11 @@ describeAcceptance(
             waitMs,
             EDGE_POLL_INTERVAL_MS,
             async () => {
+              // Re-signed every attempt: this poll can run long enough to outlive a single
+              // probe token's own expiry, which would otherwise make every remaining attempt
+              // fail identically (always expired) regardless of whether the edge has actually
+              // converged - that looks like it's "stuck", not like it's still waiting.
+              const probeRoute = await signRoute(probeKey)
               const response = await client.request('GET', probeRoute, { expectedStatus: 200 })
               const reported = response.headers.get('x-smart-cdn-access')
               if (!isCdnV2 || reported === access) {
@@ -287,7 +295,7 @@ describeAcceptance(
           await pauseForWebhookIfNeeded('signed')
 
           // Far apart so the max-age comparison below is unambiguous.
-          const shortExpiresIn = 60
+          const shortExpiresIn = 300
           const longExpiresIn = 600
           const routeA = await signRoute(objectKey, shortExpiresIn)
           const routeB = await signRoute(objectKey, longExpiresIn)
@@ -391,9 +399,9 @@ describeAcceptance(
 
         let carried: CarriedToken | undefined
         async function verifyKeyState(label: string, key: UrlSigningKey) {
-          const probeRoute = await verifyOrigin(key, carried)
+          await verifyOrigin(key, carried)
           if (hasEdge) {
-            await verifyEdge(label, key, probeRoute)
+            await verifyEdge(label, key)
           }
 
           // Hand a long-lived token to the next key state to prove it survives the rotation

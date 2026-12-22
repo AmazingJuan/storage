@@ -886,8 +886,10 @@ TEST_CONFIGS.forEach(({ bucketType, accessMethods }) => {
           it('shares cached bytes across two signed tokens for the same object once edge-verified, otherwise isolates them by token', async () => {
             const objectKey = makeObjectKey('signed-token-scoped')
             const content = 'signed-token-scoped-content'
-            // Far apart so the max-age comparison below is unambiguous.
-            const shortExpiresIn = 60
+            // Far apart so the max-age comparison below is unambiguous. "Short" still needs to
+            // outlive the MISS+HIT warm-up and the shared/revisited checks below it, since a V2
+            // edge-verified key re-checks the token's own exp on every request, cache hit or not.
+            const shortExpiresIn = 300
             const longExpiresIn = 600
 
             try {
